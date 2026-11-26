@@ -514,9 +514,7 @@ class MathTest {
     test(Float.NaN, -5.0f)
   }
 
-  @Test def cbrt(): Unit = linkTimeIf(moduleKind == WasmModule) {
-    assumeFalse("TODO: Math.cbrt for WasmModule", true)
-  } {
+  @Test def cbrt(): Unit = {
     assertSameDouble(-0.0, Math.cbrt(-0.0))
     assertSameDouble(0.0, Math.cbrt(0.0))
     assertEquals(3.0, Math.cbrt(27.0), 0.0)

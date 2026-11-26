@@ -17,7 +17,7 @@ import scala.scalajs.js
 import js.Dynamic.{global => g}
 
 import scala.scalajs.LinkingInfo
-import scala.scalajs.LinkingInfo.ESVersion
+import scala.scalajs.LinkingInfo.{ESVersion, ModuleKind}
 
 object Math {
   final val E = 2.718281828459045
@@ -251,27 +251,31 @@ object Math {
   }
 
   def cbrt(a: scala.Double): scala.Double = {
-    if (assumingES6 || !Utils.isUndefined(g.Math.cbrt)) {
-      js.Math.cbrt(a)
-    } else {
-      if (a == 0 || Double.isNaN(a) || Double.isInfinite(a)) {
-        a
+    LinkingInfo.linkTimeIf(LinkingInfo.moduleKind == ModuleKind.WasmModule) {
+      coremath.Cbrt.cr_cbrt(a)
+    } {
+      if (assumingES6 || !Utils.isUndefined(g.Math.cbrt)) {
+        js.Math.cbrt(a)
       } else {
-        val sign = if (a < 0.0) -1.0 else 1.0
-        val value = sign * a
+        if (a == 0 || Double.isNaN(a) || Double.isInfinite(a)) {
+          a
+        } else {
+          val sign = if (a < 0.0) -1.0 else 1.0
+          val value = sign * a
 
-        // Initial Approximation
-        var x = 0.0
-        var xi = pow(value, 0.3333333333333333)
+          // Initial Approximation
+          var x = 0.0
+          var xi = pow(value, 0.3333333333333333)
 
-        // Halley's Method (http://metamerist.com/cbrt/cbrt.htm)
-        while (abs(x - xi) >= 1e-16) {
-          x = xi
-          val x3 = js.Math.pow(x, 3)
-          val x3Plusa = x3 + value
-          xi = x * (x3Plusa + value) / (x3Plusa + x3)
+          // Halley's Method (http://metamerist.com/cbrt/cbrt.htm)
+          while (abs(x - xi) >= 1e-16) {
+            x = xi
+            val x3 = js.Math.pow(x, 3)
+            val x3Plusa = x3 + value
+            xi = x * (x3Plusa + value) / (x3Plusa + x3)
+          }
+          sign * xi
         }
-        sign * xi
       }
     }
   }

@@ -10,6 +10,7 @@ object HelloWorld {
     // Comment so that scalafmt keeps the braces
 
     println("Hello world!")
+    println(Math.cbrt(0.9479391218010247))
   }
 
   @noinline

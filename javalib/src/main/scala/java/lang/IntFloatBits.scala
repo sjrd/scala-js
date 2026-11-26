@@ -181,6 +181,9 @@ private[java] sealed abstract class IntFloatBits[I, F] {
     (bits & shiftedEmask) !== shiftedEmask
   }
 
+  @inline final def isNormalExponent(e: Int): scala.Boolean =
+    Integer.unsigned_<(e - 1, emask - 1)
+
   @inline final implicit def intOps(x: IntType): IntOps[I, F] = new IntOps(x)(this)
   @inline final implicit def floatOps(x: FloatType): FloatOps[I, F] = new FloatOps(x)(this)
 }
