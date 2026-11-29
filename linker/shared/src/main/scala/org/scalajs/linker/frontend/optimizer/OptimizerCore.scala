@@ -55,8 +55,8 @@ private[optimizer] abstract class OptimizerCore(
   private val isWasm: Boolean = config.coreSpec.targetIsWebAssembly
 
   // Uncomment and adapt to print debug messages only during one method
-  // lazy val debugThisMethod: Boolean =
-  //  debugID == "java.lang.FloatingPointBits$.numberHashCode;D;I"
+  lazy val debugThisMethod: Boolean =
+    debugID.startsWith("java.lang.Math$.fma;D")
 
   /** Returns the body of a method. */
   protected def getMethodBody(method: MethodID): MethodDef
@@ -1843,6 +1843,58 @@ private[optimizer] abstract class OptimizerCore(
    */
   private def finishTransformBindings(bindingsAndStats: List[BindingOrStat],
       result: Tree): Tree = {
+
+    def showPT(t: PreTransform): String = {
+      t match {
+        case PreTransBlock(bs, r) =>
+          "{ ... }"
+        case PreTransUnaryOp(op, lhs) =>
+          s"$op(${showPT(lhs)})"
+        case PreTransBinaryOp(op, lhs, rhs) =>
+          s"(${showPT(lhs)} $op ${showPT(rhs)})"
+        case _: PreTransIf =>
+          s"(if ...)"
+        case PreTransLocalDef(localDef) =>
+          s"${localDef.replacement}"
+        case _: PreTransRecordTree =>
+          s"PreTransRecordTree(...)"
+        case PreTransTree(tree, _) =>
+          tree.show
+      }
+    }
+
+    def showBS(bs: BindingOrStat): Unit = {
+      bs match {
+        case Left(binding) =>
+          println(s"val ${binding.localDef.replacement}: ${binding.localDef.tpe} =")
+          println(s"  ${showPT(binding.value)}")
+        case Right(tree) =>
+          println(tree.show)
+      }
+    }
+    if (debugThisMethod) {
+      println("--------------")
+      for (bs <- bindingsAndStats)
+        showBS(bs)
+      //println(result.show)
+    }
+    /*
+val ReplaceWithVarRef(LocalName<lo$7>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@1d4dfe2): RefinedType(LongType) =
+  (this$18.lo 25 that.lo)
+val ReplaceWithVarRef(LocalName<hi$4>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@69f77e53): RefinedType(LongType) =
+  ((this$18.hi 25 that.hi) 25 38(39((ReplaceWithVarRef(LocalName<lo$7>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@1d4dfe2) 71 this$18.lo))))
+
+val ReplaceWithVarRef(LocalName<lo$10>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@5c34427): RefinedType(LongType) =
+  (this$22.lo 26 that$1.lo)
+val ReplaceWithVarRef(LocalName<hi$5>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@3c099f1a): RefinedType(LongType) =
+  ((this$22.hi 26 that$1.hi) 26 38(39((ReplaceWithVarRef(LocalName<lo$10>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@5c34427) 73 this$22.lo))))
+
+val ReplaceWithVarRef(LocalName<lo>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@6ac3358d): RefinedType(LongType) =
+  (ReplaceWithVarRef(LocalName<a>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@15bbef16) 27 ReplaceWithVarRef(LocalName<b>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@7d1c721a))
+val ReplaceWithVarRef(LocalName<hi>,org.scalajs.linker.frontend.optimizer.OptimizerCore$SimpleState@4938acde): RefinedType(LongType) =
+  $unsignedMultiplyHigh(a, b)
+
+     */
     bindingsAndStats.foldRight(result) {
       case (Left(PreTransBinding(originalName, localDef, value)), innerBody) =>
         implicit val pos = value.pos
@@ -3460,6 +3512,13 @@ private[optimizer] abstract class OptimizerCore(
           case _ =>
             expand(targs)
         }
+
+      case MathMultiplyHigh =>
+        contTree(Transient(WasmLongMulHi(signed = true,
+            finishTransformExpr(targs.head), finishTransformExpr(targs.tail.head))))
+      case MathUnsignedMultiplyHigh =>
+        contTree(Transient(WasmLongMulHi(signed = false,
+            finishTransformExpr(targs.head), finishTransformExpr(targs.tail.head))))
 
       // scala.collection.mutable.ArrayBuilder
 
@@ -7704,8 +7763,10 @@ private[optimizer] object OptimizerCore {
     final val MathCopySignFloat = MathRint + 1
     final val MathCopySignDouble = MathCopySignFloat + 1
     final val MathMultiplyFull = MathCopySignDouble + 1
+    final val MathMultiplyHigh = MathMultiplyFull + 1
+    final val MathUnsignedMultiplyHigh = MathMultiplyHigh + 1
 
-    final val ArrayBuilderZeroOf = MathMultiplyFull + 1
+    final val ArrayBuilderZeroOf = MathUnsignedMultiplyHigh + 1
     final val GenericArrayBuilderResult = ArrayBuilderZeroOf + 1
 
     final val ClassGetName = GenericArrayBuilderResult + 1
@@ -7861,12 +7922,20 @@ private[optimizer] object OptimizerCore {
         m("copySign", List(D, D), D) -> MathCopySignDouble
       )
     )
+
+    private val wasmWideArithmeticIntrinsics: List[(ClassName, List[(MethodName, Int)])] = List(
+      ClassName("java.lang.Math$") -> List(
+        m("multiplyHigh", List(J, J), J) -> MathMultiplyHigh,
+        m("unsignedMultiplyHigh", List(J, J), J) -> MathUnsignedMultiplyHigh
+      )
+    )
     // scalafmt: {}
 
     def buildIntrinsics(coreSpec: CoreSpec): Intrinsics = {
       val allIntrinsics = if (coreSpec.targetIsWebAssembly) {
         commonIntrinsics ::: wasmIntrinsics :::
-        (if (coreSpec.moduleKind == ModuleKind.ESModule) wasmJSStringIntrinsics else Nil)
+        (if (coreSpec.moduleKind == ModuleKind.ESModule) wasmJSStringIntrinsics else Nil) :::
+        (if (coreSpec.wasmFeatures.wideArithmeticSupport) wasmWideArithmeticIntrinsics else Nil)
       } else {
         val baseIntrinsics = commonIntrinsics ::: baseJSIntrinsics
         if (coreSpec.esFeatures.allowBigIntsForLongs) baseIntrinsics
