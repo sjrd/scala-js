@@ -10,7 +10,11 @@ object HelloWorld {
     // Comment so that scalafmt keeps the braces
 
     println("Hello world!")
+    println(Math.multiplyHigh(hide(54L), -45L))
+    println(Math.unsignedMultiplyHigh(hide(54L), -45L))
   }
+
+  @noinline def hide(x: Long): Long = x
 
   @noinline
   def println(x: Any): Unit = {

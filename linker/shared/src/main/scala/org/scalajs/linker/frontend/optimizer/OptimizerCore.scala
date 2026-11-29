@@ -3461,6 +3461,13 @@ private[optimizer] abstract class OptimizerCore(
             expand(targs)
         }
 
+      case MathMultiplyHigh =>
+        contTree(Transient(WasmLongMulHi(signed = true,
+            finishTransformExpr(targs.head), finishTransformExpr(targs.tail.head))))
+      case MathUnsignedMultiplyHigh =>
+        contTree(Transient(WasmLongMulHi(signed = false,
+            finishTransformExpr(targs.head), finishTransformExpr(targs.tail.head))))
+
       // scala.collection.mutable.ArrayBuilder
 
       case GenericArrayBuilderResult =>
@@ -7704,8 +7711,10 @@ private[optimizer] object OptimizerCore {
     final val MathCopySignFloat = MathRint + 1
     final val MathCopySignDouble = MathCopySignFloat + 1
     final val MathMultiplyFull = MathCopySignDouble + 1
+    final val MathMultiplyHigh = MathMultiplyFull + 1
+    final val MathUnsignedMultiplyHigh = MathMultiplyHigh + 1
 
-    final val ArrayBuilderZeroOf = MathMultiplyFull + 1
+    final val ArrayBuilderZeroOf = MathUnsignedMultiplyHigh + 1
     final val GenericArrayBuilderResult = ArrayBuilderZeroOf + 1
 
     final val ClassGetName = GenericArrayBuilderResult + 1
@@ -7861,12 +7870,20 @@ private[optimizer] object OptimizerCore {
         m("copySign", List(D, D), D) -> MathCopySignDouble
       )
     )
+
+    private val wasmWideArithmeticIntrinsics: List[(ClassName, List[(MethodName, Int)])] = List(
+      ClassName("java.lang.Math$") -> List(
+        m("multiplyHigh", List(J, J), J) -> MathMultiplyHigh,
+        m("unsignedMultiplyHigh", List(J, J), J) -> MathUnsignedMultiplyHigh
+      )
+    )
     // scalafmt: {}
 
     def buildIntrinsics(coreSpec: CoreSpec): Intrinsics = {
       val allIntrinsics = if (coreSpec.targetIsWebAssembly) {
         commonIntrinsics ::: wasmIntrinsics :::
-        (if (coreSpec.moduleKind == ModuleKind.ESModule) wasmJSStringIntrinsics else Nil)
+        (if (coreSpec.moduleKind == ModuleKind.ESModule) wasmJSStringIntrinsics else Nil) :::
+        (if (coreSpec.wasmFeatures.wideArithmeticSupport) wasmWideArithmeticIntrinsics else Nil)
       } else {
         val baseIntrinsics = commonIntrinsics ::: baseJSIntrinsics
         if (coreSpec.esFeatures.allowBigIntsForLongs) baseIntrinsics

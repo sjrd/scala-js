@@ -377,6 +377,11 @@ object Instructions {
   case object I64TruncSatF32S extends SimpleInstr("i64.trunc_sat_f32_s", 0xfc04)
   case object I64TruncSatF64S extends SimpleInstr("i64.trunc_sat_f64_s", 0xfc06)
 
+  // Wide arithmetic proposal
+
+  case object I64MulWideS extends SimpleInstr("i64.mul_wide_s", 0xfc15)
+  case object I64MulWideU extends SimpleInstr("i64.mul_wide_u", 0xfc16)
+
   // --- End of the instruction list ------------------------------------------
 
   // Catch clauses for TryTable

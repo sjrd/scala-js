@@ -2770,16 +2770,20 @@ object Build {
         }
 
         val linkerOutput = (Compile / fastLinkJSOutput).value
-        val baseConfig = NodeJSEnv.Config()
+        val wasmFeatures = scalaJSLinkerConfig.value.wasmFeatures
+
+        var args: List[String] = Nil
+        if (wasmFeatures.experimentalUseCustomDescriptors)
+          args ::= "--experimental-wasm-custom-descriptors"
+        if (wasmFeatures.wideArithmeticSupport)
+          args ::= "--wasm-wide-arithmetic"
+
+        val config = NodeJSEnv.Config()
           .withEnv(Map(
             "SCALAJS_LINKER_OUTPUT" -> linkerOutput.toString(),
             "HELPER_MODULES_DIR" -> helperModulesDir.toString(),
           ))
-        val config = if (scalaJSLinkerConfig.value.wasmFeatures.experimentalUseCustomDescriptors) {
-          baseConfig.withArgs(List("--experimental-wasm-custom-descriptors"))
-        } else {
-          baseConfig
-        }
+          .withArgs(args)
         new NodeJSEnv(config)
       },
 

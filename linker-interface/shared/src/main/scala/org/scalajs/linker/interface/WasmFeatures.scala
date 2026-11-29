@@ -24,14 +24,16 @@ final class WasmFeatures private (
      * (putting Scaladoc comments on constructor param `val`s has no effect).
      */
     _useJSPI: Boolean,
-    _useCustomDescriptors: Boolean
+    _useCustomDescriptors: Boolean,
+    _wideArithmeticSupport: Boolean
 ) {
   import WasmFeatures._
 
   private def this() = {
     this(
       _useJSPI = false,
-      _useCustomDescriptors = false
+      _useCustomDescriptors = false,
+      _wideArithmeticSupport = false
     )
   }
 
@@ -59,10 +61,28 @@ final class WasmFeatures private (
   def withExperimentalUseCustomDescriptors(useCustomDescriptors: Boolean): WasmFeatures =
     copy(useCustomDescriptors = useCustomDescriptors)
 
+  /** Enables support for the Wide Arithmetic proposal.
+   *
+   *  Default: `false`
+   *
+   *  When `true`, the backend may use the features of that proposal to
+   *  optimize some computations. It never affects observable semantics.
+   *
+   *  The Wide Arithmetic proposal reached Phase 4 in August 2026. It is
+   *  therefore considered stable.
+   *
+   *  @see [[https://github.com/WebAssembly/wide-arithmetic/blob/main/proposals/wide-arithmetic/Overview.md]]
+   */
+  val wideArithmeticSupport = _wideArithmeticSupport
+
+  def withWideArithmeticSupport(wideArithmeticSupport: Boolean): WasmFeatures =
+    copy(wideArithmeticSupport = wideArithmeticSupport)
+
   override def equals(that: Any): Boolean = that match {
     case that: WasmFeatures =>
       this.useJSPI == that.useJSPI &&
-      this.experimentalUseCustomDescriptors == that.experimentalUseCustomDescriptors
+      this.experimentalUseCustomDescriptors == that.experimentalUseCustomDescriptors &&
+      this.wideArithmeticSupport == that.wideArithmeticSupport
     case _ =>
       false
   }
@@ -71,24 +91,28 @@ final class WasmFeatures private (
     import scala.util.hashing.MurmurHash3._
     var acc = HashSeed
     acc = mix(acc, useJSPI.##)
-    acc = mixLast(acc, experimentalUseCustomDescriptors.##)
-    finalizeHash(acc, 2)
+    acc = mix(acc, experimentalUseCustomDescriptors.##)
+    acc = mixLast(acc, wideArithmeticSupport.##)
+    finalizeHash(acc, 3)
   }
 
   override def toString(): String = {
     s"""WasmFeatures(
        |  useJSPI = $useJSPI,
        |  experimentalUseCustomDescriptors = $experimentalUseCustomDescriptors,
+       |  wideArithmeticSupport = $wideArithmeticSupport,
        |)""".stripMargin
   }
 
   private def copy(
       useJSPI: Boolean = this.useJSPI,
-      useCustomDescriptors: Boolean = this.experimentalUseCustomDescriptors
+      useCustomDescriptors: Boolean = this.experimentalUseCustomDescriptors,
+      wideArithmeticSupport: Boolean = this.wideArithmeticSupport
   ): WasmFeatures = {
     new WasmFeatures(
       _useJSPI = useJSPI,
-      _useCustomDescriptors = useCustomDescriptors
+      _useCustomDescriptors = useCustomDescriptors,
+      _wideArithmeticSupport = wideArithmeticSupport
     )
   }
 }
@@ -101,6 +125,7 @@ object WasmFeatures {
    *
    *  - `useJSPI`: false
    *  - `experimentalUseCustomDescriptors`: false
+   *  - `wideArithmeticSupport`: false
    */
   val Defaults: WasmFeatures = new WasmFeatures()
 
@@ -110,6 +135,7 @@ object WasmFeatures {
       new FingerprintBuilder("WasmFeatures")
         .addField("useJSPI", wasmFeatures.useJSPI)
         .addField("experimentalUseCustomDescriptors", wasmFeatures.experimentalUseCustomDescriptors)
+        .addField("wideArithmeticSupport", wasmFeatures.wideArithmeticSupport)
         .build()
     }
   }
