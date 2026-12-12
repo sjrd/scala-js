@@ -1,6 +1,7 @@
 package build
 
 import java.lang.Character._
+import java.util.regex.Pattern
 
 import scala.collection.mutable
 
@@ -260,8 +261,17 @@ object UnicodeDataGen {
 
     // Ad hoc data
 
+    def regexProp(pattern: String): Int => Boolean = {
+      val r = Pattern.compile(pattern, Pattern.UNICODE_CHARACTER_CLASS)
+      cp => Character.isValidCodePoint(cp) && r.matcher(Character.toString(cp)).matches()
+    }
+
     val ideographicRanges = computeAdHocRanges(isIdeographic(_))
     val mirroredRanges = computeAdHocRanges(isMirrored(_))
+    val whiteSpaceRanges = computeAdHocRanges(regexProp("\\p{IsWhite_Space}"))
+    val hexDigitRanges = computeAdHocRanges(regexProp("\\p{IsHex_Digit}"))
+    val joinControlRanges = computeAdHocRanges(regexProp("\\p{IsJoin_Control}"))
+    val noncharacterRanges = computeAdHocRanges(regexProp("\\p{IsNoncharacter_Code_Point}"))
 
     // Casing data
 
@@ -277,6 +287,10 @@ object UnicodeDataGen {
       "unicode-data-ranges" -> Patch.ArrayElements.hexInts(intDataRanges),
       "ideographic-ranges" -> Patch.ArrayElements(ideographicRanges.map(formatCP(_))),
       "mirrored-ranges" -> Patch.ArrayElements(mirroredRanges.map(formatCP(_))),
+      "white-space-ranges" -> Patch.ArrayElements(whiteSpaceRanges.map(formatCP(_))),
+      "hex-digit-ranges" -> Patch.ArrayElements(hexDigitRanges.map(formatCP(_))),
+      "join-control-ranges" -> Patch.ArrayElements(joinControlRanges.map(formatCP(_))),
+      "noncharacter-ranges" -> Patch.ArrayElements(noncharacterRanges.map(formatCP(_))),
       "lowercase-entries" -> Patch.ArrayElements.hexInts(lowerCasingTables.entries),
       "lowercase-instructions" -> Patch.ArrayElements.hexInts(lowerCasingTables.instructions),
       "uppercase-entries" -> Patch.ArrayElements.hexInts(upperCasingTables.entries),

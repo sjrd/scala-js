@@ -339,18 +339,18 @@ private[regex] object PatternCompiler {
 
     mapSet(result, "IsAlphabetic", posP("Alphabetic"))
     mapSet(result, "IsIdeographic", posP("Ideographic"))
-    mapSet(result, "IsLetter", posP("Letter"))
+    mapSet(result, "IsLetter", posP("L"))
     mapSet(result, "IsLowercase", posP("Lowercase"))
     mapSet(result, "IsUppercase", posP("Uppercase"))
     mapSet(result, "IsTitlecase", posP("Lt"))
     mapSet(result, "IsPunctuation", posP("P"))
-    mapSet(result, "IsControl", posP("Control"))
+    mapSet(result, "IsControl", posP("Cc"))
     mapSet(result, "IsWhite_Space", posP("White_Space"))
     mapSet(result, "IsDigit", posP("Nd"))
     mapSet(result, "IsHex_Digit", posP("Hex_Digit"))
     mapSet(result, "IsJoin_Control", posP("Join_Control"))
     mapSet(result, "IsNoncharacter_Code_Point", posP("Noncharacter_Code_Point"))
-    mapSet(result, "IsAssigned", posP("Assigned"))
+    mapSet(result, "IsAssigned", negP("Cn"))
 
     // java.lang.Character classes
 
@@ -361,18 +361,26 @@ private[regex] object PatternCompiler {
         result, "javaIdentifierIgnorable", posClass("\u0000-\u0008\u000E-\u001B\u007F-\u009F\\p{Cf}"))
     mapSet(result, "javaIdeographic", posP("Ideographic"))
     mapSet(result, "javaISOControl", posClass("\u0000-\u001F\u007F-\u009F"))
-    mapSet(result, "javaJavaIdentifierPart",
-        posClass("\\p{L}\\p{Sc}\\p{Pc}\\p{Nd}\\p{Nl}\\p{Mn}\\p{Mc}\u0000-\u0008\u000E-\u001B\u007F-\u009F\\p{Cf}"))
-    mapSet(result, "javaJavaIdentifierStart", posClass("\\p{L}\\p{Sc}\\p{Pc}\\p{Nl}"))
     mapSet(result, "javaLetterOrDigit", posClass("\\p{L}\\p{Nd}"))
     mapSet(result, "javaLowerCase", posP("Lowercase"))
     mapSet(result, "javaMirrored", posP("Bidi_Mirrored"))
     mapSet(result, "javaSpaceChar", posP("Z"))
     mapSet(result, "javaTitleCase", posP("Lt"))
-    mapSet(result, "javaUnicodeIdentifierPart",
-        posClass("\\p{ID_Continue}\u2E2F\u0000-\u0008\u000E-\u001B\u007F-\u009F\\p{Cf}"))
-    mapSet(result, "javaUnicodeIdentifierStart", posClass("\\p{ID_Start}\u2E2F"))
     mapSet(result, "javaUpperCase", posP("Uppercase"))
+
+    LinkingInfo.linkTimeIf(moduleKind == ModuleKind.WasmModule) {
+      mapSet(result, "javaJavaIdentifierStart", posP("JavaIdentifierStart"))
+      mapSet(result, "javaJavaIdentifierPart", posP("JavaIdentifierPart"))
+      mapSet(result, "javaUnicodeIdentifierStart", posP("UnicodeIdentifierStart"))
+      mapSet(result, "javaUnicodeIdentifierPart", posP("UnicodeIdentifierPart"))
+    } {
+      mapSet(result, "javaJavaIdentifierStart", posClass("\\p{L}\\p{Sc}\\p{Pc}\\p{Nl}"))
+      mapSet(result, "javaJavaIdentifierPart",
+          posClass("\\p{L}\\p{Sc}\\p{Pc}\\p{Nd}\\p{Nl}\\p{Mn}\\p{Mc}\u0000-\u0008\u000E-\u001B\u007F-\u009F\\p{Cf}"))
+      mapSet(result, "javaUnicodeIdentifierStart", posClass("\\p{ID_Start}\u2E2F"))
+      mapSet(result, "javaUnicodeIdentifierPart",
+          posClass("\\p{ID_Continue}\u2E2F\u0000-\u0008\u000E-\u001B\u007F-\u009F\\p{Cf}"))
+    }
 
     // [\t-\r\u001C-\u001F\\p{Z}&&[^\u00A0\u2007\u202F]]
     mapSet(result, "javaWhitespace",

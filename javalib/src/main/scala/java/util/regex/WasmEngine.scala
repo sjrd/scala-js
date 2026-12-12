@@ -14,6 +14,8 @@ package java.util.regex
 
 import scala.annotation.{switch, tailrec}
 
+import java.lang.UnicodeData.CodePointSet
+
 import java.util.{Arrays, ArrayList, HashMap, HashSet}
 import java.util.ScalaOps._
 import java.util.function.Supplier
@@ -619,12 +621,12 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** Forward Matcher for a `CharSet`.
+  /** Forward Matcher for a `CodePointSet`.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
   private final class ForwardCharacterSetMatcher(
-      charSet: CharSet, invert: Boolean, unicodeIgnoreCase: Boolean)
+      set: CodePointSet, invert: Boolean, unicodeIgnoreCase: Boolean)
       extends Matcher {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
@@ -636,7 +638,7 @@ private[regex] object WasmEngine extends Engine {
       } else {
         val ch = input.codePointAt(e)
         val cc = if (unicodeIgnoreCase) caseFold(ch) else ch
-        val found = charSet.contains(cc)
+        val found = set.contains(cc)
         if (found == invert)
           Failure
         else
@@ -645,12 +647,12 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** Backward Matcher for a `CharSet`.
+  /** Backward Matcher for a `CodePointSet`.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
   private final class BackwardCharacterSetMatcher(
-      charSet: CharSet, invert: Boolean, unicodeIgnoreCase: Boolean)
+      set: CodePointSet, invert: Boolean, unicodeIgnoreCase: Boolean)
       extends Matcher {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
@@ -662,7 +664,7 @@ private[regex] object WasmEngine extends Engine {
       } else {
         val ch = input.codePointBefore(e)
         val cc = if (unicodeIgnoreCase) caseFold(ch) else ch
-        val found = charSet.contains(cc)
+        val found = set.contains(cc)
         if (found == invert)
           Failure
         else
@@ -671,12 +673,12 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private def makeCharacterSetMatcher(charSet: CharSet, invert: Boolean,
+  private def makeCharacterSetMatcher(set: CodePointSet, invert: Boolean,
       unicodeIgnoreCase: Boolean, forward: Boolean): Matcher = {
     if (forward)
-      new ForwardCharacterSetMatcher(charSet, invert, unicodeIgnoreCase)
+      new ForwardCharacterSetMatcher(set, invert, unicodeIgnoreCase)
     else
-      new BackwardCharacterSetMatcher(charSet, invert, unicodeIgnoreCase)
+      new BackwardCharacterSetMatcher(set, invert, unicodeIgnoreCase)
   }
 
   /** A capturing group.
@@ -893,9 +895,9 @@ private[regex] object WasmEngine extends Engine {
             val invert = pattern.charAt(pIndex) == '^'
             if (invert)
               pIndex += 1
-            val charSet = parseCharacterClass()
+            val set = parseCharacterClass()
             pIndex += 1 // ']'
-            makeCharacterSetMatcher(charSet, invert, unicodeIgnoreCase, forward)
+            makeCharacterSetMatcher(set, invert, unicodeIgnoreCase, forward)
 
           case _ =>
             val start = pIndex
@@ -991,7 +993,7 @@ private[regex] object WasmEngine extends Engine {
     private def makeSingleCodePointMatcher(cp: Int, forward: Boolean): Matcher = {
       if (unicodeIgnoreCase) {
         makeCharacterSetMatcher(
-            CharSet.fromSingleCodePoint(caseFold(cp)),
+            CodePointSet.single(caseFold(cp)),
             invert = false,
             unicodeIgnoreCase = true,
             forward)
@@ -1004,10 +1006,10 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    private def parseCharacterClass(): CharSet = {
+    private def parseCharacterClass(): CodePointSet = {
       val pattern = this.pattern // local copy
 
-      var result = CharSet.Empty
+      var result = CodePointSet.Empty
 
       while (pattern.charAt(pIndex) != ']') {
         val cp1 = pattern.codePointAt(pIndex)
@@ -1019,11 +1021,11 @@ private[regex] object WasmEngine extends Engine {
           val cpStart = pattern.charAt(pIndex)
           pIndex += 1
           if (cpStart == 'p' || cpStart == 'P') {
-            val charSet = parseUnicodePropertyWithBraces()
+            val set = parseUnicodePropertyWithBraces()
             if (cpStart == 'p')
-              result = result.union(charSet)
+              result = result.union(set)
             else
-              result = result.union(charSet.complement())
+              result = result.union(set.complement())
             wasPCharacterClass = true
           }
           cpStart
@@ -1044,9 +1046,9 @@ private[regex] object WasmEngine extends Engine {
               cp2
             }
 
-            result = result.addOneRange(cpStart, cpEnd)
+            result = result.unionInclusiveRange(cpStart, cpEnd)
           } else {
-            result = result.addOneCodePoint(cpStart)
+            result = result.unionOneCodePoint(cpStart)
           }
         }
       }
@@ -1057,14 +1059,14 @@ private[regex] object WasmEngine extends Engine {
         result
     }
 
-    private def parseUnicodePropertyWithBraces(): CharSet = {
+    private def parseUnicodePropertyWithBraces(): CodePointSet = {
       LinkingInfo.linkTimeIf(LinkingInfo.esVersion >= LinkingInfo.ESVersion.ES2018) {
         pIndex += 1 // '{'
         val startIndex = pIndex
         while (pattern.charAt(pIndex) != '}')
           pIndex += 1
         pIndex += 1 // '}'
-        charSetForUnicodeProperty(pattern.substring(startIndex, pIndex - 1))
+        CodePointSet.getProperty(pattern.substring(startIndex, pIndex - 1))
       } {
         // Don't link the giant tables in UnicodeProperties if we cannot use them
         throw new AssertionError(

@@ -18,7 +18,7 @@ import scala.annotation.switch
  * To regenerate them, run the sbt task `javalibInternal/regenerateUnicodeData`.
  */
 
-private[lang] object UnicodeData {
+private[java] object UnicodeData {
 
   /* The critical piece of our Unicode database is the "data" of a code point.
    * The data is a clever bit field with the following shape:
@@ -136,6 +136,7 @@ private[lang] object UnicodeData {
   final val FINAL_QUOTE_PUNCTUATION = 30
 
   // Shifted variants that we use in the tests below
+  private final val UnassignedType = 1 << UNASSIGNED
   private final val UpperCaseLetterType = 1 << UPPERCASE_LETTER
   private final val LowerCaseLetterType = 1 << LOWERCASE_LETTER
   private final val TitleCaseLetterType = 1 << TITLECASE_LETTER
@@ -146,14 +147,23 @@ private[lang] object UnicodeData {
   private final val CombiningSpacingMarkType = 1 << COMBINING_SPACING_MARK
   private final val DecimalDigitNumberType = 1 << DECIMAL_DIGIT_NUMBER
   private final val LetterNumberType = 1 << LETTER_NUMBER
+  private final val OtherNumberType = 1 << OTHER_NUMBER
   private final val SpaceSeparatorType = 1 << SPACE_SEPARATOR
   private final val LineSeparatorType = 1 << LINE_SEPARATOR
   private final val ParagraphSeparatorType = 1 << PARAGRAPH_SEPARATOR
+  private final val ControlType = 1 << CONTROL
   private final val FormatType = 1 << FORMAT
+  private final val PrivateUseType = 1 << PRIVATE_USE
+  private final val SurrogateType = 1 << SURROGATE
+  private final val DashPunctuationType = 1 << DASH_PUNCTUATION
+  private final val StartPunctuationType = 1 << START_PUNCTUATION
+  private final val EndPunctuationType = 1 << END_PUNCTUATION
   private final val ConnectorPunctuationType = 1 << CONNECTOR_PUNCTUATION
   private final val OtherPunctuationType = 1 << OTHER_PUNCTUATION
+  private final val MathSymbolType = 1 << MATH_SYMBOL
   private final val CurrencySymbolType = 1 << CURRENCY_SYMBOL
   private final val ModifierSymbolType = 1 << MODIFIER_SYMBOL
+  private final val OtherSymbolType = 1 << OTHER_SYMBOL
   private final val InitialQuotePunctuationType = 1 << INITIAL_QUOTE_PUNCTUATION
   private final val FinalQuotePunctuationType = 1 << FINAL_QUOTE_PUNCTUATION
 
@@ -233,11 +243,19 @@ private[lang] object UnicodeData {
   @inline private def dataHasAnyFlag(data: Int, types: Int, props: Int): scala.Boolean =
     (((1 << dataType(data)) & types) | (data & props)) != 0
 
+  /** Same but types and props are packed in a single Long (useful only on Wasm). */
+  @inline private def dataHasAnyFlag(data: Int, typesAndProps: scala.Long): scala.Boolean =
+    (((1L << (32 | dataType(data))) | Integer.toUnsignedLong(data)) & typesAndProps) != 0L
+
   /** Tests whether the data of the given code point has any flag set among a
    *  set of types and a set of properties.
    */
   @inline private def cpHasAnyFlag(cp: Int, types: Int, props: Int): scala.Boolean =
     dataHasAnyFlag(getData(cp), types, props)
+
+  /** Same but types and props are packed in a single Long (useful only on Wasm). */
+  @inline private def cpHasAnyFlag(cp: Int, typesAndProps: scala.Long): scala.Boolean =
+    dataHasAnyFlag(getData(cp), typesAndProps)
 
   /** Tests whether the data of the given range-based code point has any flag
    *  set among a set of types and a set of properties.
@@ -323,23 +341,22 @@ private[lang] object UnicodeData {
     if (isDirect(cp)) isDirectLetterOrDigit(cp)
     else rangeCPHasAnyFlag(cp, AllLetterTypes | DecimalDigitNumberType, 0)
 
+  /* isAlphabetic.
+   * The JavaDoc does not mention Other_Lowercase nor Other_Uppercase. See
+   * https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/lang/Character.html#isAlphabetic(int)
+   * However, the Unicode standard says that Alphabetic is a strict superset
+   * of Lowercase and Uppercase, which do include those contributory
+   * properties. See
+   * https://www.unicode.org/reports/tr44/tr44-36.html#DerivedCoreProperties.txt
+   */
+  private final val AlphabeticTypes = AllLetterTypes | LetterNumberType
+  private final val AlphabeticProps = OtherLowerCaseProp | OtherUpperCaseProp | OtherAlphabeticProp
+
   @noinline def isAlphabetic(cp: Int): scala.Boolean = {
-    /* The JavaDoc does not mention Other_Lowercase nor Other_Uppercase. See
-     * https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/lang/Character.html#isAlphabetic(int)
-     * However, the Unicode standard says that Alphabetic is a strict superset
-     * of Lowercase and Uppercase, which do include those contributory
-     * properties. See
-     * https://www.unicode.org/reports/tr44/tr44-36.html#DerivedCoreProperties.txt
-     */
-    if (isDirect(cp)) {
+    if (isDirect(cp))
       isDirectLetter(cp)
-    } else {
-      rangeCPHasAnyFlag(
-        cp,
-        AllLetterTypes | LetterNumberType,
-        OtherLowerCaseProp | OtherUpperCaseProp | OtherAlphabeticProp
-      )
-    }
+    else
+      rangeCPHasAnyFlag(cp, AlphabeticTypes, AlphabeticProps)
   }
 
   @noinline def isIdeographic(cp: Int): scala.Boolean =
@@ -348,6 +365,8 @@ private[lang] object UnicodeData {
   private final val UnicodeIDStartTypes =
     AllLetterTypes | LetterNumberType
 
+  private final val UnicodeIDStartProps = OtherIDStartProp
+
   private final val UnicodeIDPartTypes = {
     UnicodeIDStartTypes |
     ConnectorPunctuationType | DecimalDigitNumberType |
@@ -355,32 +374,28 @@ private[lang] object UnicodeData {
     FormatType // from isIdentifierIgnorable
   }
 
-  @noinline def isJavaIdentifierStart(cp: Int): scala.Boolean = {
-    cpHasAnyFlag(
-      cp,
-      UnicodeIDStartTypes | CurrencySymbolType | ConnectorPunctuationType,
-      0
-    )
-  }
+  private final val UnicodeIDPartProps =
+    NonWhitespaceISOControlProp | OtherIDStartProp | OtherIDContinueProp
 
-  @noinline def isJavaIdentifierPart(cp: Int): scala.Boolean = {
-    cpHasAnyFlag(
-      cp,
-      UnicodeIDPartTypes | CurrencySymbolType,
-      NonWhitespaceISOControlProp
-    )
-  }
+  private final val JavaIDStartTypes =
+    UnicodeIDStartTypes | CurrencySymbolType | ConnectorPunctuationType
+
+  private final val JavaIDStartProps = 0
+
+  private final val JavaIDPartTypes = UnicodeIDPartTypes | CurrencySymbolType
+  private final val JavaIDPartProps = NonWhitespaceISOControlProp
+
+  @noinline def isJavaIdentifierStart(cp: Int): scala.Boolean =
+    cpHasAnyFlag(cp, JavaIDStartTypes, JavaIDStartProps)
+
+  @noinline def isJavaIdentifierPart(cp: Int): scala.Boolean =
+    cpHasAnyFlag(cp, JavaIDPartTypes, JavaIDPartProps)
 
   @noinline def isUnicodeIdentifierStart(cp: Int): scala.Boolean =
-    cpHasAnyFlag(cp, UnicodeIDStartTypes, OtherIDStartProp)
+    cpHasAnyFlag(cp, UnicodeIDStartTypes, UnicodeIDStartProps)
 
-  @noinline def isUnicodeIdentifierPart(cp: Int): scala.Boolean = {
-    cpHasAnyFlag(
-      cp,
-      UnicodeIDPartTypes,
-      NonWhitespaceISOControlProp | OtherIDStartProp | OtherIDContinueProp
-    )
-  }
+  @noinline def isUnicodeIdentifierPart(cp: Int): scala.Boolean =
+    cpHasAnyFlag(cp, UnicodeIDPartTypes, UnicodeIDPartProps)
 
   @noinline def isIdentifierIgnorable(cp: Int): scala.Boolean =
     cpHasAnyFlag(cp, FormatType, NonWhitespaceISOControlProp)
@@ -765,6 +780,342 @@ private[lang] object UnicodeData {
     }
     false
     // scalastyle:on return
+  }
+
+  // --- Support for the regex engine on WasmModule ---
+
+  /* The logic here really belongs to ju.regex.*. But they want to access flags
+   * and algorithms for UnicodeData. Rather than making all the internals of
+   * UnicodeData visible to private[java], we implement some of the logic in
+   * UnicodeData and only expose that outside.
+   */
+
+  private[java] sealed abstract class CodePointSet {
+    import CodePointSet._
+
+    def contains(cp: Int): scala.Boolean
+
+    def union(that: CodePointSet): CodePointSet =
+      new Union(Array(this, that))
+
+    def unionInclusiveRange(start: Int, end: Int): CodePointSet =
+      union(inclusiveRange(start, end))
+
+    def unionOneCodePoint(cp: Int): CodePointSet =
+      union(single(cp))
+
+    def complement(): CodePointSet =
+      new Complement(this)
+
+    def mapBySimpleCaseFolding(): CodePointSet = {
+      /* Hopefully we never get here in practice, because this is horrible.
+       * 1. Reify the whole set as a list of ranges
+       *    When there is a complement, we must sort and merge them to then
+       *    complement them.
+       * 2. For each range, find where it intersects with ranges for which
+       *    simpleCaseFolding is not an identity. That means potentially ranges
+       *    in lowercasingEntries and uppercasingEntries.
+       */
+      this // FIXME
+    }
+  }
+
+  private[java] object CodePointSet {
+    val Empty: CodePointSet = new Ground(0L, null, 0L, 0L)
+
+    def single(cp: Int): CodePointSet = {
+      if (Integer.unsigned_<(cp, 0x80)) {
+        if ((cp & 0x40) == 0)
+          new Ground(0L, null, 1L << cp, 0L)
+        else
+          new Ground(0L, null, 0L, 1L << cp)
+      } else {
+        new Ground(0L, Array(cp, cp + 1), 0L, 0L)
+      }
+    }
+
+    @inline private def from(n: Int): scala.Long = -1L << n
+    @inline private def to(n: Int): scala.Long = -1L >>> (63 - n)
+    @inline private def fromTo(s: Int, e: Int): scala.Long = from(s) & to(e)
+
+    /** Creates an explicit inclusive range of code points [start, end].
+     *
+     *  In regular expressions, this typically comes from character classes of
+     *  the form `[x-y]`.
+     *
+     *  Requires `start <= end`.
+     */
+    def inclusiveRange(start: Int, end: Int): CodePointSet = {
+      if (end < 0x80) {
+        // Create a bit set
+
+        if (end < 0x40)
+          new Ground(0L, null, fromTo(start, end), 0L)
+        else if (start >= 0x40)
+          new Ground(0L, null, 0L, fromTo(start, end))
+        else
+          new Ground(0L, null, from(start), to(end))
+      } else {
+        new Ground(0L, Array(start, end + 1), 0L, 0L)
+      }
+    }
+
+    /** A ground set, that is not a composite union of other sets.
+     *
+     *  Computing the union of several ground sets gives a ground set, unless
+     *  there are ad-hoc ranges in both.
+     */
+    final class Ground(
+        // types and props, in the style of data
+        private val typesAndProps: scala.Long,
+        // ranges in the style of adHocProperty, nullable
+        private val adHocRanges: Array[Int],
+        // bit set of ASCII code points explicitly included in the set (128 / 64 = 2 Longs)
+        private val asciiBitSetLo: scala.Long,
+        private val asciiBitSetHi: scala.Long
+    ) extends CodePointSet {
+      def contains(cp: Int): scala.Boolean = {
+        // scalastyle:off return
+        if (Integer.unsigned_<(cp, 0x80)) {
+          val bitSet = if ((cp & 0x40) == 0) asciiBitSetLo else asciiBitSetHi
+          if ((bitSet & (1L << cp)) != 0L)
+            return true
+        }
+
+        if (typesAndProps != 0L && cpHasAnyFlag(cp, typesAndProps))
+          return true
+
+        adHocRanges != null && adHocProperty(cp, adHocRanges)
+      }
+
+      override def union(that: CodePointSet): CodePointSet = {
+        that match {
+          case that: Ground if this.adHocRanges == null || that.adHocRanges == null =>
+            new Ground(
+              this.typesAndProps | that.typesAndProps,
+              if (this.adHocRanges == null) that.adHocRanges else this.adHocRanges,
+              this.asciiBitSetLo | that.asciiBitSetLo,
+              this.asciiBitSetHi | that.asciiBitSetHi
+            )
+
+          case _ =>
+            super.union(that)
+        }
+      }
+
+      override def complement(): CodePointSet = {
+        if (adHocRanges == null && (asciiBitSetLo | asciiBitSetHi | (typesAndProps & 0xffffffffL)) == 0L) {
+          // Only types -> complement the type set
+          new Ground(typesAndProps ^ 0xffffffff00000000L, null, 0L, 0L)
+        } else {
+          super.complement()
+        }
+      }
+
+      override def mapBySimpleCaseFolding(): CodePointSet = {
+        if (adHocRanges != null || (typesAndProps & 0xffffffffL) != 0L) {
+          super.mapBySimpleCaseFolding()
+        } else {
+          /* Categories containing code points that fold to a code point in a different category.
+           * All of the relevant code points fold to a code point in the category Ll.
+           */
+          val ProblematicTypes = UpperCaseLetterType | TitleCaseLetterType | NonSpacingMarkType
+          val myTypes = (typesAndProps >>> 32).toInt
+          val myProblematicTypes = myTypes & ProblematicTypes
+
+          val ranges = if (myProblematicTypes != 0 && (myTypes & LowerCaseLetterType) == 0) {
+            null
+          } else {
+            if ((myProblematicTypes & UpperCaseLetterType) != 0)
+              getLuFoldedRanges() // includes those of TitleCase and NonSpacingMark
+            else if (myProblematicTypes == TitleCaseLetterType)
+              getLtFoldedRanges()
+            else if (myProblematicTypes == NonSpacingMarkType)
+              getMnFoldedRanges()
+            else
+              getLtAndMnFoldedRanges()
+          }
+
+          // Only case-agnostic types and ASCII code points
+
+          // Include ASCII lowercase letters of all present uppercase letters
+          val uppercases = fromTo('A'.toInt, 'Z'.toInt)
+          val newASCIIBitSetHi = asciiBitSetHi | ((asciiBitSetHi & uppercases) << 32)
+
+          new Ground(typesAndProps, ranges, asciiBitSetLo, newASCIIBitSetHi)
+        }
+      }
+    }
+
+    /** The complement of another set. */
+    final class Complement(complemented: CodePointSet) extends CodePointSet {
+      def contains(cp: Int): scala.Boolean = !complemented.contains(cp)
+
+      override def complement(): CodePointSet = complemented
+    }
+
+    /** An explicit union of other sets. */
+    final class Union(alternatives: Array[CodePointSet]) extends CodePointSet {
+      def contains(cp: Int): scala.Boolean = {
+        // scalastyle:off return
+        val alts = alternatives
+        val len = alts.length
+        var i = 0
+        while (i != len) {
+          if (alts(i).contains(cp))
+            return true
+          i += 1
+        }
+        false
+        // scalastyle:on return
+      }
+    }
+
+    private def getLtFoldedRanges(): Array[Int] = {
+      Array(
+        0x01c4,
+        0x01cc + 1,
+        0x01f3,
+        0x01f3 + 1,
+        0x1f80,
+        0x1faf + 1,
+        0x1fb3,
+        0x1fb3 + 1,
+        0x1fc3,
+        0x1fc3 + 1,
+        0x1ff3,
+        0x1ff3 + 1
+      )
+    }
+
+    private def getMnFoldedRanges(): Array[Int] =
+      Array(0x03b9, 0x03b9 + 1)
+
+    private def getLtAndMnFoldedRanges(): Array[Int] = {
+      Array(
+        0x01c4,
+        0x01cc + 1,
+        0x01f3,
+        0x01f3 + 1,
+        0x03b9,
+        0x03b9 + 1,
+        0x1f80,
+        0x1faf + 1,
+        0x1fb3,
+        0x1fb3 + 1,
+        0x1fc3,
+        0x1fc3 + 1,
+        0x1ff3,
+        0x1ff3 + 1
+      )
+    }
+
+    private var luFoldedRangesCached: Array[Int] = null
+
+    private def getLuFoldedRanges(): Array[Int] = {
+      // Please, nobody use \p{Lu} in a case-insensitive regex, because this is horrible
+      if (luFoldedRangesCached == null)
+        luFoldedRangesCached = computeLuFoldedRanges()
+      luFoldedRangesCached
+    }
+
+    private def computeLuFoldedRanges(): Array[Int] = {
+      // FIXME This is of course completely wrong
+      Array('a'.toInt, 'z'.toInt)
+    }
+
+    private val AllProps: java.util.HashMap[String, CodePointSet] = {
+      val ps = new java.util.HashMap[String, CodePointSet]
+
+      def addTypes(name: String, types: Int): Unit =
+        ps.put(name, new Ground(types.toLong << 32, null, 0L, 0L))
+
+      def addData(name: String, types: Int, props: Int): Unit =
+        ps.put(name, new Ground((types.toLong << 32) | Integer.toUnsignedLong(props), null, 0L, 0L))
+
+      def addRanges(name: String, ranges: Array[Int]): Unit =
+        ps.put(name, new Ground(0L, ranges, 0L, 0L))
+
+      // General categories
+
+      addTypes("Lu", LowerCaseLetterType)
+      addTypes("Ll", UpperCaseLetterType)
+      addTypes("Lt", TitleCaseLetterType)
+      addTypes("LC", LowerCaseLetterType | UpperCaseLetterType | TitleCaseLetterType)
+      addTypes("Lm", ModifierLetterType)
+      addTypes("Lo", OtherLetterType)
+      addTypes("L", AllLetterTypes)
+
+      addTypes("Mn", NonSpacingMarkType)
+      addTypes("Mc", CombiningSpacingMarkType)
+      addTypes("Me", EnclosingMarkType)
+      addTypes("M", NonSpacingMarkType | CombiningSpacingMarkType | EnclosingMarkType)
+
+      addTypes("Nd", DecimalDigitNumberType)
+      addTypes("Nl", LetterNumberType)
+      addTypes("No", OtherNumberType)
+      addTypes("N", DecimalDigitNumberType | LetterNumberType | OtherNumberType)
+
+      addTypes("Pc", ConnectorPunctuationType)
+      addTypes("Pd", DashPunctuationType)
+      addTypes("Ps", StartPunctuationType)
+      addTypes("Pe", EndPunctuationType)
+      addTypes("Pi", InitialQuotePunctuationType)
+      addTypes("Pf", FinalQuotePunctuationType)
+      addTypes("Po", OtherPunctuationType)
+      addTypes("P",
+          ConnectorPunctuationType | DashPunctuationType | StartPunctuationType |
+          EndPunctuationType | InitialQuotePunctuationType | FinalQuotePunctuationType |
+          OtherPunctuationType)
+
+      addTypes("Sm", MathSymbolType)
+      addTypes("Sc", CurrencySymbolType)
+      addTypes("Sk", ModifierSymbolType)
+      addTypes("So", OtherSymbolType)
+      addTypes("S", MathSymbolType | CurrencySymbolType | ModifierSymbolType | OtherSymbolType)
+
+      addTypes("Zs", SpaceSeparatorType)
+      addTypes("Zl", LineSeparatorType)
+      addTypes("Zp", ParagraphSeparatorType)
+      addTypes("Z", AllSpaceTypes)
+
+      addTypes("Cc", ControlType)
+      addTypes("Cf", FormatType)
+      addTypes("Cs", SurrogateType)
+      addTypes("Co", PrivateUseType)
+      addTypes("Cn", UnassignedType)
+      addTypes("C", ControlType | FormatType | SurrogateType | PrivateUseType | UnassignedType)
+
+      // Other properties encoded using our tables
+
+      addData("Lowercase", LowerCaseLetterType, OtherLowerCaseProp)
+      addData("Uppercase", UpperCaseLetterType, OtherUpperCaseProp)
+      addData("Alphabetic", AlphabeticTypes, AlphabeticProps)
+
+      addData("JavaIdentifierStart", JavaIDStartTypes, JavaIDStartProps)
+      addData("JavaIdentifierPart", JavaIDPartTypes, JavaIDPartProps)
+      addData("UnicodeIdentifierStart", UnicodeIDStartTypes, UnicodeIDStartProps)
+      addData("UnicodeIdentifierPart", UnicodeIDPartTypes, UnicodeIDPartProps)
+
+      addRanges("Ideographic", ideographicRanges)
+      addRanges("Bidi_Mirrored", mirroredRanges)
+
+      // Regex-specific tables
+
+      addRanges("White_Space", whiteSpaceRanges)
+      addRanges("Hex_Digit", hexDigitRanges)
+      addRanges("Join_Control", joinControlRanges)
+      addRanges("Noncharacter_Code_Point", noncharacterRanges)
+
+      ps
+    }
+
+    def getProperty(name: String): CodePointSet = {
+      val set = AllProps.get(name)
+      if (set == null)
+        throw new IllegalArgumentException(s"Unknown Unicode property '$name'")
+      set
+    }
   }
 
   // --- Data ---
@@ -1229,6 +1580,62 @@ private[lang] object UnicodeData {
       0x1d789, 0x1d78a, 0x1d7c3, 0x1d7c4
       // END GENERATED: [mirrored-ranges]
   )
+
+  // --- regex-specific ranges, which are only used once, so they are def's
+
+  @inline
+  private def whiteSpaceRanges: Array[Int] = Array(
+      // BEGIN GENERATED: [white-space-ranges]
+      0x0009, 0x000e, 0x0020, 0x0021, 0x0085, 0x0086, 0x00a0, 0x00a1, 0x1680,
+      0x1681, 0x2000, 0x200b, 0x2028, 0x202a, 0x202f, 0x2030, 0x205f, 0x2060,
+      0x3000, 0x3001
+      // END GENERATED: [white-space-ranges]
+  )
+
+  @inline
+  private def hexDigitRanges: Array[Int] = Array(
+      // BEGIN GENERATED: [hex-digit-ranges]
+      0x0030, 0x003a, 0x0041, 0x0047, 0x0061, 0x0067, 0x0660, 0x066a, 0x06f0,
+      0x06fa, 0x07c0, 0x07ca, 0x0966, 0x0970, 0x09e6, 0x09f0, 0x0a66, 0x0a70,
+      0x0ae6, 0x0af0, 0x0b66, 0x0b70, 0x0be6, 0x0bf0, 0x0c66, 0x0c70, 0x0ce6,
+      0x0cf0, 0x0d66, 0x0d70, 0x0de6, 0x0df0, 0x0e50, 0x0e5a, 0x0ed0, 0x0eda,
+      0x0f20, 0x0f2a, 0x1040, 0x104a, 0x1090, 0x109a, 0x17e0, 0x17ea, 0x1810,
+      0x181a, 0x1946, 0x1950, 0x19d0, 0x19da, 0x1a80, 0x1a8a, 0x1a90, 0x1a9a,
+      0x1b50, 0x1b5a, 0x1bb0, 0x1bba, 0x1c40, 0x1c4a, 0x1c50, 0x1c5a, 0xa620,
+      0xa62a, 0xa8d0, 0xa8da, 0xa900, 0xa90a, 0xa9d0, 0xa9da, 0xa9f0, 0xa9fa,
+      0xaa50, 0xaa5a, 0xabf0, 0xabfa, 0xff10, 0xff1a, 0xff21, 0xff27, 0xff41,
+      0xff47, 0x104a0, 0x104aa, 0x10d30, 0x10d3a, 0x11066, 0x11070, 0x110f0,
+      0x110fa, 0x11136, 0x11140, 0x111d0, 0x111da, 0x112f0, 0x112fa, 0x11450,
+      0x1145a, 0x114d0, 0x114da, 0x11650, 0x1165a, 0x116c0, 0x116ca, 0x11730,
+      0x1173a, 0x118e0, 0x118ea, 0x11950, 0x1195a, 0x11c50, 0x11c5a, 0x11d50,
+      0x11d5a, 0x11da0, 0x11daa, 0x11f50, 0x11f5a, 0x16a60, 0x16a6a, 0x16ac0,
+      0x16aca, 0x16b50, 0x16b5a, 0x1d7ce, 0x1d800, 0x1e140, 0x1e14a, 0x1e2f0,
+      0x1e2fa, 0x1e4f0, 0x1e4fa, 0x1e950, 0x1e95a, 0x1fbf0, 0x1fbfa
+      // END GENERATED: [hex-digit-ranges]
+  )
+
+  // Avoid scalafmt/regenerateUnicodeData disagreement on this unusually short array
+  // format: off
+  @inline
+  private def joinControlRanges: Array[Int] = Array(
+      // BEGIN GENERATED: [join-control-ranges]
+      0x200c, 0x200e
+      // END GENERATED: [join-control-ranges]
+  )
+  // format: on
+
+  @inline
+  private def noncharacterRanges: Array[Int] = Array(
+      // BEGIN GENERATED: [noncharacter-ranges]
+      0xfdd0, 0xfdf0, 0xfffe, 0x10000, 0x1fffe, 0x20000, 0x2fffe, 0x30000,
+      0x3fffe, 0x40000, 0x4fffe, 0x50000, 0x5fffe, 0x60000, 0x6fffe, 0x70000,
+      0x7fffe, 0x80000, 0x8fffe, 0x90000, 0x9fffe, 0xa0000, 0xafffe, 0xb0000,
+      0xbfffe, 0xc0000, 0xcfffe, 0xd0000, 0xdfffe, 0xe0000, 0xefffe, 0xf0000,
+      0xffffe, 0x100000, 0x10fffe, 0x110000
+      // END GENERATED: [noncharacter-ranges]
+  )
+
+  // --- end regex-specific ranges
 
   private val lowerCasingEntries: Array[Int] = Array(
       // BEGIN GENERATED: [lowercase-entries]
