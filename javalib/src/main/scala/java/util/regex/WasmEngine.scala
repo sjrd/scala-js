@@ -373,6 +373,34 @@ private[regex] object WasmEngine extends Engine {
 
   private val FailedConfiguration = new Configuration(-1, null, null)
 
+  private final class Configuration2(
+      val index: Int,
+      val captures: Captures,
+      val pc: Int
+  )
+
+  private val FailedConfiguration2 = new Configuration2(-1, null, -1)
+
+  @inline
+  private def indexPlusOneCodePoint(input: String, index: Int): Int = {
+    if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
+        index < input.length() - 1 && Character.isLowSurrogate(input.charAt(index + 1))) {
+      index + 2
+    } else {
+      index + 1
+    }
+  }
+
+  @inline
+  private def indexMinusOneCodePoint(input: String, index: Int): Int = {
+    if (Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
+        index > 1 && Character.isHighSurrogate(input.charAt(index - 2))) {
+      index - 2
+    } else {
+      index - 1
+    }
+  }
+
   private def coreAlgorithm(root: Matcher, input: String, startIndex: Int,
       startCaptures: Captures): MatchResult = {
     // https://algorithm.tamnd.com/backtracking-regex-matching/
@@ -391,26 +419,6 @@ private[regex] object WasmEngine extends Engine {
     def loop(index: Int, captures: Captures, conts: ContinuationCons): MatchResult = {
       if (conts == null)
         return (if (index >= 0) new MatchState(input, index, captures) else Failure)
-
-      @inline
-      def indexPlusOneCodePoint(): Int = {
-        if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
-            index < inputLen - 1 && Character.isLowSurrogate(input.charAt(index + 1))) {
-          index + 2
-        } else {
-          index + 1
-        }
-      }
-
-      @inline
-      def indexMinusOneCodePoint(): Int = {
-        if (Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
-            index > 1 && Character.isHighSurrogate(input.charAt(index - 2))) {
-          index - 2
-        } else {
-          index - 1
-        }
-      }
 
       val matcher = conts.node
       val kTail = conts.next
@@ -593,7 +601,7 @@ private[regex] object WasmEngine extends Engine {
 
         case KindForwardDotMatcher =>
           if (index < inputLen) {
-            loop(indexPlusOneCodePoint(), captures, kTail)
+            loop(indexPlusOneCodePoint(input, index), captures, kTail)
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -601,7 +609,7 @@ private[regex] object WasmEngine extends Engine {
 
         case KindBackwardDotMatcher =>
           if (index > 0) {
-            loop(indexMinusOneCodePoint(), captures, kTail)
+            loop(indexMinusOneCodePoint(input, index), captures, kTail)
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -675,6 +683,312 @@ private[regex] object WasmEngine extends Engine {
     // scalastyle:on return
   }
 
+  private type Program = Array[AnyRef] // Int | String | CodePointSet
+
+  private def coreAlgorithm(program: Program, input: String, startIndex: Int,
+      startCaptures: Captures, startPC: Int): MatchResult = {
+    // https://algorithm.tamnd.com/backtracking-regex-matching/
+
+    // scalastyle:off return
+
+    val inputLen = input.length()
+
+    val K = new java.util.ArrayList[Configuration2](4)
+    K.add(FailedConfiguration2)
+
+    @inline def push(index: Int, captures: Captures, pc: Int): Unit =
+      K.add(new Configuration2(index, captures, pc))
+
+    @inline @tailrec
+    def loop(index: Int, captures: Captures, pc: Int): MatchResult = {
+      if (pc < 0)
+        return Failure
+
+      val instruction = program(pc).asInstanceOf[Int]
+      val opCode = instruction & 31
+
+      @inline def opArg: Int =
+        instruction >>> 5
+
+      @inline def twoOpArgs: (Int, Int) =
+        ((instruction >>> 5) & ((1 << 13) - 1), instruction >>> (5 + 13))
+
+      (opCode: @switch) match {
+        case KindLiteralMatcher =>
+          val literal = program(pc + 1).asInstanceOf[String]
+          val endIndex = index + literal.length()
+          if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex)) {
+            loop(endIndex, captures, pc + 2)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindBackwardLiteralMatcher =>
+          val literal = program(pc + 1).asInstanceOf[String]
+          val endIndex = index - literal.length()
+          if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex)) {
+            loop(endIndex, captures, pc + 2)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindSplit =>
+          push(index, captures, opArg)
+          loop(index, captures, pc + 1)
+
+        case KindSaveIndex =>
+          val newCaptures = captures.setState(opArg, index)
+          loop(index, newCaptures, pc + 1)
+
+        case KindSetZero =>
+          val newCaptures = captures.setState(opArg, 0)
+          loop(index, newCaptures, pc + 1)
+
+        case KindErase =>
+          val (startIndex, count) = twoOpArgs
+          loop(index, captures.erase(startIndex, count), pc + 1)
+
+        case KindJump =>
+          loop(index, captures, opArg)
+
+        case KindIncAndJumpIfLt =>
+          val (stateIndex, targetPC) = twoOpArgs
+          val testValue = program(pc + 1).asInstanceOf[Int]
+          val newValue = captures.getState(stateIndex) + 1
+          val newCaptures = captures.setState(stateIndex, newValue)
+          if (Integer.unsigned_<(newValue, testValue))
+            loop(index, newCaptures, targetPC)
+          else
+            loop(index, newCaptures, pc + 2)
+
+        case KindIncAndJumpIfGe =>
+          val (stateIndex, targetPC) = twoOpArgs
+          val testValue = program(pc + 1).asInstanceOf[Int]
+          val newValue = captures.getState(stateIndex) + 1
+          val newCaptures = captures.setState(stateIndex, newValue)
+          if (Integer.unsigned_>=(newValue, testValue))
+            loop(index, newCaptures, targetPC)
+          else
+            loop(index, newCaptures, pc + 2)
+
+        /*case KindRepeatMatcher =>
+          val matcher = matcher0.asInstanceOf[RepeatMatcher]
+          // https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation
+          import RepeatMatcher.MaxInfinity
+
+          val progressStateIndex = matcher.progressStateIndex
+          val counterStateIndex = matcher.counterStateIndex
+
+          val counter = if (counterStateIndex < 0) 0 else captures.getState(counterStateIndex)
+
+          System.out.println(s"index $index, counter $counter, ${matcher.min}-${matcher.max}")
+          System.out.println(s"counterStateIndex = $counterStateIndex")
+          System.out.println(s"progressStateIndex = $progressStateIndex")
+
+          /* if (index == checkIndex) {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.continuations)
+          } else */
+          if (counter == matcher.max) {
+            // Like EmptyMatcher
+            loop(index, captures, kTail)
+          } else {
+            val m = matcher.m
+            val parenCount = matcher.parenCount
+
+            var newCaptures =
+              if (parenCount == 0) captures // fast path; avoids allocating a new Captures
+              else captures.erase(matcher.parenIndex, parenCount)
+            if (counterStateIndex >= 0)
+              newCaptures = newCaptures.setState(counterStateIndex, counter + 1)
+            if (progressStateIndex >= 0)
+              newCaptures = newCaptures.setState(progressStateIndex, index)
+
+            if (counter < matcher.min) {
+              loop(index, newCaptures, cons(m, conts))
+            } else {
+              val nextTail =
+                if (progressStateIndex < 0) cons(m, conts)
+                else cons(m, cons(matcher.checkMatcher, conts))
+
+              if (matcher.greedy) {
+                push(index, captures, kTail)
+                loop(index, newCaptures, nextTail)
+              } else {
+                push(index, newCaptures, nextTail)
+                loop(index, captures, kTail)
+              }
+            }
+          }*/
+
+        case KindCheckMatcher =>
+          if (index != captures.getState(opArg)) {
+            loop(index, captures, pc + 1)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindAtomicMatcher =>
+          coreAlgorithm(program, input, index, captures, pc + 1) match {
+            case success: MatchState =>
+              loop(success.endIndex, success.captures, opArg)
+            case Failure =>
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.pc)
+          }
+
+        case KindCaretAssertion =>
+          if (index == 0) {
+            loop(index, captures, pc + 1)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindDollarAssertion =>
+          if (index == inputLen) {
+            loop(index, captures, pc + 1)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindWordBoundaryAssertion =>
+          import WordBoundaryAssertion._
+          val a = isWordChar(input, index - 1)
+          val b = isWordChar(input, index)
+          val isBoundary = a != b
+          val negated = opArg != 0
+          if (isBoundary != negated) {
+            loop(index, captures, pc + 1)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindBackReferenceMatcher =>
+          val arg = opArg
+          val groupNumber = arg >>> 2
+          val ref = captures.get(groupNumber)
+          if (ref._1 < 0) {
+            // That group was not matched; match an empty string
+            loop(index, captures, pc + 1)
+          } else {
+            val refStart = ref._1
+            val refLen = ref._2 - refStart
+
+            val forward = (arg & 1) != 0
+            val unicodeIgnoreCase = (arg & 2) != 0
+
+            val endIndex = if (forward) index + refLen else index - refLen
+            val lookAt = if (forward) index else endIndex
+
+            // regionMatches returns false on out-of-bounds
+            if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
+              loop(endIndex, captures, pc + 1)
+            } else {
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.pc)
+            }
+          }
+
+        case KindPositiveLookAroundMatcher =>
+          coreAlgorithm(program, input, index, captures, pc + 1) match {
+            case success: MatchState =>
+              loop(index, success.captures, opArg)
+            case Failure =>
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.pc)
+          }
+
+        case KindNegativeLookAroundMatcher =>
+          coreAlgorithm(program, input, index, captures, pc + 1) match {
+            case success: MatchState =>
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.pc)
+            case Failure =>
+              loop(index, captures, opArg)
+          }
+
+        case KindForwardDotMatcher =>
+          if (index < inputLen) {
+            loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindBackwardDotMatcher =>
+          if (index > 0) {
+            loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindForwardCharacterSetMatcher =>
+          // https://262.ecma-international.org/15.0/index.html#sec-compileatom
+
+          if (index < inputLen) {
+            val arg = opArg
+            val unicodeIgnoreCase = (arg & 1) != 0
+            val invert = (arg & 2) != 0
+            val set = program(pc + 1).asInstanceOf[CodePointSet]
+
+            val cp = input.codePointAt(index)
+            val found = {
+              set.contains(cp) ||
+              (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+            }
+            if (found != invert) {
+              loop(index + Character.charCount(cp), captures, pc + 2)
+            } else {
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.pc)
+            }
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindBackwardCharacterSetMatcher =>
+          // https://262.ecma-international.org/15.0/index.html#sec-compileatom
+
+          if (index > 0) {
+            val arg = opArg
+            val unicodeIgnoreCase = (arg & 1) != 0
+            val invert = (arg & 2) != 0
+            val set = program(pc + 1).asInstanceOf[CodePointSet]
+
+            val cp = input.codePointBefore(index)
+            val found = {
+              set.contains(cp) ||
+              (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+            }
+            if (found != invert) {
+              loop(index - Character.charCount(cp), captures, pc + 2)
+            } else {
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.pc)
+            }
+          } else {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.pc)
+          }
+
+        case KindMatch =>
+          MatchState(input, index, captures)
+      }
+    }
+
+    loop(startIndex, startCaptures, startPC)
+
+    // scalastyle:on return
+  }
+
   /** A `MatcherContinuation`` is an *Abstract Closure* that takes one
    *  [[MatchState]] argument and returns a [[MatchResult]] result.
    *
@@ -719,6 +1033,8 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult
+
+    def codegen(buffer: ArrayList[Any]): Unit
   }
 
   private def assignStateIndices(matcher: Matcher, lastIndex: Int): Int = matcher match {
@@ -779,6 +1095,21 @@ private[regex] object WasmEngine extends Engine {
   private final val KindNonCapturingGroupMatcher = 19
   private final val KindEmptyMatcher = 20
 
+  private final val KindSplit = 21
+  private final val KindSaveIndex = 22
+  private final val KindSetZero = 23
+  private final val KindErase = 24
+  private final val KindJump = 25
+  private final val KindIncAndJumpIfLt = 26
+  private final val KindIncAndJumpIfGe = 27
+  private final val KindMatch = 28
+
+  @inline private def makeWithArg(op: Int, arg: Int): Int =
+    op | (arg << 5)
+
+  @inline private def makeWithArgs(op: Int, arg1: Int, arg2: Int): Int =
+    op | (arg1 << 5) | (arg2 << (5 + 13))
+
   /** Repeat matcher.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation]]
@@ -835,6 +1166,14 @@ private[regex] object WasmEngine extends Engine {
           }
         }
       }
+    }
+
+    def codegen(buffer: ArrayList[Any]): Unit = {
+      if (counterStateIndex >= 0) {
+        buffer.add(makeWithArg(KindSetZero, counterStateIndex))
+      }
+
+      val startLabel = buffer.size()
     }
   }
 
